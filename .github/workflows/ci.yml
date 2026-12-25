@@ -2,14 +2,8 @@
 name: Clippy & Build & Test
 
 on:
-  push:
-    paths:
-      - "**/*.rs"
-      - "Dockerfile"
   pull_request:
-    paths:
-      - "**/*.rs"
-      - "Dockerfile"
+    branches: [main]
   workflow_dispatch:
 
 env:
