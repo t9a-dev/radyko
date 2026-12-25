@@ -1,39 +1,45 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::Result;
 use reqwest::Client;
 
 use crate::{
-    domain::{
-        region::{Region, RegionStations},
-        station::Stations,
-    },
+    radiko::dto::region::{Region, RegionStations},
+    radiko::dto::station::Stations,
     radiko::{
         api::endpoint::Endpoint,
         dto::xml::{region_xml::RegionXml, station_xml::StationsXml},
     },
 };
 
-#[derive(Debug, Clone)]
+use super::cache::TypedCache;
+
+#[derive(Clone)]
 pub struct RadikoStation {
     inner: Arc<RadikoStationRef>,
 }
 
-#[derive(Debug)]
 struct RadikoStationRef {
     client: Client,
+    stations_cache: TypedCache<String, Stations>,
+    all_stations_cache: TypedCache<(), Vec<RegionStations>>,
 }
 
 impl RadikoStation {
-    pub fn new() -> Self {
+    pub fn new(cache_ttl: Duration) -> Self {
         Self {
             inner: Arc::new(RadikoStationRef {
                 client: Client::new(),
+                stations_cache: TypedCache::new(cache_ttl),
+                all_stations_cache: TypedCache::new(cache_ttl),
             }),
         }
     }
 
     pub async fn stations_from_area_id(&self, area_id: &str) -> Result<Stations> {
+        if let Some(cache) = self.inner.stations_cache.get(area_id).await {
+            return Ok(cache);
+        }
         let res = self
             .inner
             .client
@@ -42,13 +48,20 @@ impl RadikoStation {
             .await?
             .text()
             .await?;
+        let radiko_station_xml: StationsXml = quick_xml::de::from_str(&res)?;
+        let radiko_station = Stations::from(radiko_station_xml);
+        self.inner
+            .stations_cache
+            .insert(area_id.to_string(), radiko_station.clone())
+            .await;
 
-        let radiko_station: StationsXml = quick_xml::de::from_str(&res)?;
-
-        Ok(Stations::from(radiko_station))
+        Ok(radiko_station)
     }
 
     pub async fn stations_all(&self) -> Result<Vec<RegionStations>> {
+        if let Some(cache) = self.inner.all_stations_cache.get(&()).await {
+            return Ok(cache);
+        }
         let res = self
             .inner
             .client
@@ -57,10 +70,14 @@ impl RadikoStation {
             .await?
             .text()
             .await?;
+        let region_xml: RegionXml = quick_xml::de::from_str(&res)?;
+        let region = Region::from(region_xml).stations_groups;
+        self.inner
+            .all_stations_cache
+            .insert((), region.clone())
+            .await;
 
-        let region: RegionXml = quick_xml::de::from_str(&res)?;
-
-        Ok(Region::from(region).stations_groups)
+        Ok(region)
     }
 }
 

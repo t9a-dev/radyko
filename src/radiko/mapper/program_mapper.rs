@@ -2,7 +2,7 @@ use jiff::civil::DateTime;
 
 use crate::{
     RADYKO_TZ_NAME,
-    domain::program::{
+    program::{
         EndAt, Program, ProgramId, ProgramParseError, Programs, RadykoDateTime, StartAt, StationId,
     },
     radiko::dto::{
@@ -73,13 +73,11 @@ impl TryFrom<ProgramXml> for Program {
                     "failed convert to Zoned datetime time_zone_name: {RADYKO_TZ_NAME}, error: {e:#?}"
                 ))
             })?;
+        let station_id = StationId::new(value.station_id)
+            .map_err(|e| ProgramParseError::Invalid(format!("invalid station_id: {e:#?}")))?;
 
         Ok(Program::new(
-            ProgramId::new(
-                StationId::new(value.station_id),
-                StartAt::new(ft),
-                EndAt::new(to),
-            ),
+            ProgramId::new(station_id, StartAt::new(ft), EndAt::new(to)),
             value.title.clone(),
             value.pfm.unwrap_or_default(),
         ))
@@ -111,13 +109,11 @@ impl TryFrom<ProgramJson> for Program {
                     "failed convert to Zoned datetime time_zone_name: {RADYKO_TZ_NAME}, error: {e:#?}"
                 ))
             })?;
+        let station_id = StationId::new(value.station_id)
+            .map_err(|e| ProgramParseError::Invalid(format!("invalid station_id: {e:#?}")))?;
 
         Ok(Program::new(
-            ProgramId::new(
-                StationId::new(value.station_id),
-                StartAt::new(ft),
-                EndAt::new(to),
-            ),
+            ProgramId::new(station_id, StartAt::new(ft), EndAt::new(to)),
             value.title,
             value.performer,
         ))

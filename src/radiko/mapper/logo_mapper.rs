@@ -1,4 +1,5 @@
-use crate::{domain::Logo, radiko::dto::xml::logo_xml::LogoXml};
+use crate::radiko::dto::logo::Logo;
+use crate::radiko::dto::xml::logo_xml::LogoXml;
 
 impl From<LogoXml> for Logo {
     fn from(value: LogoXml) -> Self {

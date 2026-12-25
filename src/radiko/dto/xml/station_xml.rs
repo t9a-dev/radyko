@@ -4,6 +4,7 @@ use super::logo_xml::LogoXml;
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename = "stations")]
+#[allow(dead_code)]
 pub struct StationsXml {
     #[serde(rename = "@area_id")]
     pub area_id: String,
@@ -14,6 +15,7 @@ pub struct StationsXml {
 }
 
 #[derive(Debug, Deserialize, Clone)]
+#[allow(dead_code)]
 pub struct StationXml {
     pub id: String,
     pub name: String,

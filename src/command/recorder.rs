@@ -1,24 +1,29 @@
 use crate::{
-    application::{
-        port::RadikoClient,
-        state::{AppState, RecorderState},
-        usecase::{
-            download_timefree::DownloadTimeFreeUseCase, reserve_program::ReserveProgramUseCase,
-        },
-        utils::Utils,
-    },
     cli::RecorderArgs,
-    domain::program::Programs,
-    infrastructure::new_file_reserved_repository,
+    command::{RADYKO_CACHE_TTL, RADYKO_CONCURRENCY, RADYKO_MAX_ATTEMPTS},
+    config::{RadykoConfig, credential::RadikoCredential},
+    discovery::selector::ProgramSelector,
+    port::RadikoClient,
+    radiko::new_radiko_client,
+    recording::{
+        AppState, DownloadTimeFreeUseCase, RecorderState, ReserveProgramUseCase,
+        live::ReserveProgramDeps, new_file_reserved_repository, output,
+    },
+    time,
 };
-use std::{path::PathBuf, sync::Arc};
-use tracing::{error, info};
+use futures::StreamExt;
+use std::{num::NonZeroUsize, path::PathBuf, sync::Arc};
+use tracing::error;
 
 // 構造体の内容がまるごと表示されてノイズになるので出力対象外にしている。skip(recorder_state)
 #[tracing::instrument(name = "cli_command_recorder" skip(args))]
 pub async fn run(args: RecorderArgs) -> anyhow::Result<()> {
-    let app_state = Arc::new(AppState::build_from_recorder_args(args.clone()).await?);
-    Utils::is_writable_output_dir(&app_state.output_dir().to_string_lossy());
+    let radyko_config = RadykoConfig::parse_from_path(args.config.config_path.clone())?;
+    let radiko_credential = RadikoCredential::load_from_env_file();
+    let radiko_client =
+        new_radiko_client(radiko_credential, RADYKO_MAX_ATTEMPTS, RADYKO_CACHE_TTL).await?;
+    let app_state = Arc::new(AppState::new(radyko_config, radiko_client).await?);
+    output::ensure_writable_output_dir(&app_state.output_dir().to_string_lossy())?;
 
     let mut reserve_schedule_update_interval = tokio::time::interval(
         tokio::time::Duration::from_secs(app_state.schedule_update_interval_secs()),
@@ -30,20 +35,47 @@ pub async fn run(args: RecorderArgs) -> anyhow::Result<()> {
     let reserved_state_file_path = app_state.output_dir().join("reserved_programs");
     let recorder_state = Arc::new(RecorderState::new(new_file_reserved_repository(
         reserved_state_file_path,
-    )));
+    )?));
+    let http_client = reqwest::Client::new();
+    let reserve_program_deps = Arc::new(ReserveProgramDeps {
+        radiko_client: app_state.radiko_client(),
+        recorder_state: Arc::clone(&recorder_state),
+        http_client: http_client.clone(),
+        output_root_dir: app_state.output_dir(),
+        recording_duration_buffers: app_state.recording_duration_buffers(),
+    });
+
     loop {
-        exec_reserve_programs(
-            Arc::clone(&app_state.radiko_client()),
-            Arc::clone(&app_state),
-            Arc::clone(&recorder_state),
+        let mut program_selectors = app_state
+            .config()
+            .read()
+            .expect("config RwLock poisoned")
+            .collect_program_selectors()?;
+        if let Ok(reserved_program_ids) = reserve_program_deps
+            .recorder_state
+            .reserved_program_ids()
+            .await
+        {
+            // 永続化されている録音予約情報からProgramSelectorを生成
+            program_selectors.push(ProgramSelector::new_program_id_selector(
+                reserved_program_ids,
+            ));
+        };
+        reserve_programs(
+            Arc::clone(&reserve_program_deps),
+            program_selectors,
+            RADYKO_CONCURRENCY,
         )
-        .await?;
-        exec_download_timefree(
+        .await;
+
+        download_timefree(
+            http_client.clone(),
             Arc::clone(&app_state.radiko_client()),
             Arc::clone(&recorder_state),
             app_state.output_dir(),
+            RADYKO_CONCURRENCY,
         )
-        .await?;
+        .await;
 
         reserve_schedule_update_interval.tick().await;
         if let Err(e) = app_state.reload_config(args.config.config_path.clone()) {
@@ -52,48 +84,57 @@ pub async fn run(args: RecorderArgs) -> anyhow::Result<()> {
     }
 }
 
-async fn exec_reserve_programs(
-    radiko_client: Arc<dyn RadikoClient>,
-    app_state: Arc<AppState>,
-    recorder_state: Arc<RecorderState>,
-) -> anyhow::Result<()> {
-    let reserve_program_usecase =
-        ReserveProgramUseCase::new(Arc::clone(&radiko_client), Arc::clone(&recorder_state));
-    let program_selectors = app_state
-        .config()
-        .read()
-        .expect("config RwLock poisoned")
-        .collect_program_selectors()?;
-    let programs =
-        Programs::resolve_selectors(Arc::clone(&radiko_client), program_selectors).await?;
+async fn reserve_programs(
+    reserve_program_deps: Arc<ReserveProgramDeps>,
+    program_selectors: Vec<ProgramSelector>,
+    concurrency_count: NonZeroUsize,
+) {
+    let radiko_client = Arc::clone(&reserve_program_deps.radiko_client);
+    let reserve_program_usecase = ReserveProgramUseCase::new(reserve_program_deps);
+    let mut reserve_results = futures::stream::iter(program_selectors)
+        .filter_map(|selector| {
+            let radiko_client = Arc::clone(&radiko_client);
+            async move {
+                match selector.resolve(radiko_client).await {
+                    Ok(programs) => Some(programs),
+                    Err(e) => {
+                        error!("failed resolve program selector: {e:#?}");
+                        None
+                    }
+                }
+            }
+        })
+        .map(|programs| {
+            let reserve_program_usecase = reserve_program_usecase.clone();
+            async move {
+                reserve_program_usecase
+                    .exec(Some(time::now_in_tz_tokyo()), programs)
+                    .await
+            }
+        })
+        .buffer_unordered(concurrency_count.get())
+        .boxed();
 
-    match reserve_program_usecase
-        .exec(
-            programs,
-            app_state.output_dir(),
-            app_state.recording_duration_buffers(),
-        )
-        .await
-    {
-        Ok(_) => info!("recorder run success"),
-        Err(e) => error!("recorder error: {:#?}", e),
+    while let Some(result) = reserve_results.next().await {
+        if let Err(e) = result {
+            error!("reserve error: {:#?}", e);
+        }
     }
-    Ok(())
 }
 
-async fn exec_download_timefree(
+async fn download_timefree(
+    http_client: reqwest::Client,
     radiko_client: Arc<dyn RadikoClient>,
     recorder_state: Arc<RecorderState>,
     output_root_dir: PathBuf,
-) -> anyhow::Result<()> {
-    let download_timefree_usecase = DownloadTimeFreeUseCase::new(
-        reqwest::Client::new(),
-        Arc::clone(&radiko_client),
-        recorder_state,
-    );
-    if let Err(e) = download_timefree_usecase.exec(&output_root_dir).await {
+    concurrency_count: NonZeroUsize,
+) {
+    let download_timefree_usecase =
+        DownloadTimeFreeUseCase::new(http_client, Arc::clone(&radiko_client), recorder_state);
+    if let Err(e) = download_timefree_usecase
+        .exec(&output_root_dir, concurrency_count)
+        .await
+    {
         error!("timefree download error: {:#?}", e);
     };
-
-    Ok(())
 }

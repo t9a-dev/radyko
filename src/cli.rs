@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use anyhow::bail;
 use clap::{Args, Parser, Subcommand};
 
-use crate::application::config::{self};
 use crate::command::{recorder, rule, search};
 use crate::telemetry::{init_telemetry, send_otel_connectivity_check};
 
@@ -76,7 +75,7 @@ pub async fn run() -> anyhow::Result<()> {
         Some(Commands::Rule(args)) => rule::run(args).await,
         Some(Commands::Search(args)) => search::run(args).await,
         Some(Commands::Init) => {
-            println!("{}", config::EXAMPLE_CONFIG);
+            println!("{}", crate::config::EXAMPLE_CONFIG);
             Ok(())
         }
         None => bail!("no command provided. try `--help` "),
