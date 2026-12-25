@@ -1,8 +1,6 @@
 use crate::{
-    domain::{
-        Logo,
-        region::{Region, RegionStation, RegionStations},
-    },
+    radiko::dto::logo::Logo,
+    radiko::dto::region::{Region, RegionStation, RegionStations},
     radiko::dto::xml::region_xml::{RegionStationXml, RegionStationsXml, RegionXml},
 };
 

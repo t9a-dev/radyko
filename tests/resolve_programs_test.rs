@@ -2,16 +2,11 @@ mod common;
 
 #[cfg(test)]
 mod resolve_programs_test {
-    use std::{collections::HashMap, ops::Not, sync::Arc};
+    use std::{collections::HashMap, ops::Not};
 
     use crate::common::tests_common::{TEST_STATION_ID, radiko_client};
-    use radyko::{
-        application::{
-            config::{RadykoConfigKeywords, RadykoConfigRules},
-            types::Station,
-        },
-        domain::program::Programs,
-    };
+    use radyko::config::{RadykoConfigKeywords, RadykoConfigRules};
+    use radyko::discovery::types::Station;
 
     #[tokio::test]
     #[ignore = "radiko apiに依存"]
@@ -20,12 +15,14 @@ mod resolve_programs_test {
         // "オールナイトニッポン"をキーワードに加えて検索結果が常に1件以上になるように調整
         let mut keywords = HashMap::new();
         keywords.insert(
-            radyko::application::types::Station::Id("LFR".to_string()),
+            Station::Id("LFR".to_string()),
             vec!["オールナイトニッポン".to_string()],
         );
         let program_selectors = RadykoConfigKeywords::new(keywords).into_program_selectors();
-        let result =
-            Programs::resolve_selectors(Arc::clone(radiko_client), program_selectors).await?;
+        let mut result = vec![];
+        for selector in program_selectors {
+            result.extend(selector.resolve(radiko_client.clone()).await?);
+        }
 
         assert!(result.is_empty().not());
         println!("resolve keyword programs: {:#?}", result);
@@ -42,8 +39,10 @@ mod resolve_programs_test {
             vec!["* * * * * *".to_string()],
         )]);
         let program_selectors = RadykoConfigRules::new(rules).try_into_program_selectors(None)?;
-        let result =
-            Programs::resolve_selectors(Arc::clone(radiko_client), program_selectors).await?;
+        let mut result = vec![];
+        for selector in program_selectors {
+            result.extend(selector.resolve(radiko_client.clone()).await?);
+        }
 
         assert!(result.is_empty().not());
         println!("resolve rule programs: {:#?}", result);

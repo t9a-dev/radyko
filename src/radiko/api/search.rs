@@ -1,11 +1,16 @@
+use std::time::Duration;
+
 use serde_derive::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 use strum_macros::{AsRefStr, Display};
 use thiserror::Error;
 
 use crate::{
-    domain::program::Programs,
-    radiko::{api::endpoint::Endpoint, dto::json::program_json::RootJson},
+    program::Programs,
+    radiko::{
+        api::{cache::TypedCache, endpoint::Endpoint},
+        dto::json::program_json::RootJson,
+    },
 };
 use anyhow::{Context, Result};
 
@@ -15,21 +20,28 @@ pub enum SearchConditionError {
     RequireKeyword,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RadikoSearch {
     client: reqwest::Client,
+    programs_cache: TypedCache<RadikoSearchCondition, Programs>,
 }
 
 impl RadikoSearch {
-    pub fn new(client: reqwest::Client) -> Self {
-        Self { client }
+    pub fn new(client: reqwest::Client, cache_ttl: Duration) -> Self {
+        Self {
+            client,
+            programs_cache: TypedCache::new(cache_ttl),
+        }
     }
 
-    pub async fn search_programs(&self, condition: &RadikoSearchCondition) -> Result<Programs> {
+    pub async fn search_programs(&self, condition: RadikoSearchCondition) -> Result<Programs> {
         if condition.key.is_empty() {
             return Err(SearchConditionError::RequireKeyword.into());
         }
 
+        if let Some(cache) = self.programs_cache.get(&condition).await {
+            return Ok(cache);
+        }
         let res = &self
             .client
             .get(Endpoint::search_endpoint())
@@ -38,14 +50,18 @@ impl RadikoSearch {
             .await?
             .text()
             .await?;
-
-        serde_json::from_str::<RootJson>(res)?
+        let programs: Programs = serde_json::from_str::<RootJson>(res)?
             .try_into()
-            .context("response json deserialize error")
+            .context("response json deserialize error")?;
+        self.programs_cache
+            .insert(condition, programs.clone())
+            .await;
+
+        Ok(programs)
     }
 }
 
-#[derive(Debug, Clone, Copy, Display, AsRefStr, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Display, AsRefStr, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum Filter {
     #[strum(to_string = "future")]
     Live,
@@ -56,7 +72,7 @@ pub enum Filter {
 }
 
 #[skip_serializing_none]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct RadikoSearchCondition {
     /// キーワード
     pub key: Vec<String>,
@@ -150,8 +166,8 @@ mod tests {
             .key
             .push("オールナイトニッポン".to_string());
 
-        let search_result = radiko_search.search_programs(&search_condition).await?;
-        assert!(search_result.to_vec().is_empty().not());
+        let search_result = radiko_search.search_programs(search_condition).await?;
+        assert!(search_result.programs().is_empty().not());
 
         Ok(())
     }
@@ -163,7 +179,7 @@ mod tests {
         let mut search_condition = RadikoSearchCondition::new();
         search_condition.station_id = Some(vec![TEST_STATION_ID.to_string()]);
 
-        let search_result = radiko_search.search_programs(&search_condition).await;
+        let search_result = radiko_search.search_programs(search_condition).await;
         assert_eq!(
             search_result
                 .unwrap_err()

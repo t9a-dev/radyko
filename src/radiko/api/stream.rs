@@ -1,4 +1,11 @@
-use std::{borrow::Cow, convert::TryFrom, io::Write, sync::Arc};
+use std::{
+    borrow::Cow,
+    convert::TryFrom,
+    io::Write,
+    num::{NonZeroU32, NonZeroUsize},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::RwLock;
 
 use anyhow::{Context, anyhow, bail};
@@ -6,7 +13,10 @@ use futures::{StreamExt, stream::BoxStream};
 use hls_m3u8::MasterPlaylist;
 use tempfile::NamedTempFile;
 
-use crate::domain::program::{ProgramId, SeekStartAt};
+use crate::{
+    command::RADYKO_MAX_ATTEMPTS,
+    program::{ProgramId, SeekStartAt},
+};
 
 use super::{auth::RadikoAuth, endpoint::Endpoint};
 
@@ -67,7 +77,7 @@ impl RadikoStream {
     pub fn stream_timefree_medialist_urls(
         self,
         program_id: ProgramId,
-        download_concurrency: usize,
+        download_concurrency: NonZeroUsize,
     ) -> BoxStream<'static, anyhow::Result<String>> {
         let seek_times = SeekStartAt::calculate_seek_start_times(
             program_id.start_at().clone(),
@@ -84,7 +94,7 @@ impl RadikoStream {
                         .await
                 }
             })
-            .buffer_unordered(download_concurrency)
+            .buffer_unordered(download_concurrency.get())
             .boxed()
     }
 
@@ -117,26 +127,13 @@ impl RadikoStream {
         program_id: ProgramId,
         seek_start_at: SeekStartAt,
     ) -> anyhow::Result<String> {
-        let master_playlist_res = self
-            .inner
-            .radiko_auth
-            .read()
-            .await
-            .http_client()
-            .get(self.timefree_stream_url(program_id, seek_start_at).await)
-            .send()
+        let master_playlist_content = self
+            .fetch_master_playlist_with_retry(
+                &self.timefree_stream_url(program_id, seek_start_at).await,
+                RADYKO_MAX_ATTEMPTS,
+            )
             .await?;
-
-        if !master_playlist_res.status().is_success() {
-            return Err(anyhow!(
-                "get hls master playlist error: {:#?}, client_info: {:#?}",
-                master_playlist_res.text().await?,
-                self.inner.radiko_auth.read().await.http_client()
-            ));
-        }
-
-        let master_playlist_content: &str = &master_playlist_res.text().await?;
-        let Ok(master_playlist) = MasterPlaylist::try_from(master_playlist_content) else {
+        let Ok(master_playlist) = MasterPlaylist::try_from(master_playlist_content.as_ref()) else {
             bail!("master_playlist_content: {:#?}", master_playlist_content)
         };
 
@@ -159,25 +156,50 @@ impl RadikoStream {
         &self,
         station_id: &str,
     ) -> anyhow::Result<Cow<'_, str>> {
-        let master_playlist_res = self
-            .inner
-            .radiko_auth
-            .read()
-            .await
-            .http_client()
-            .get(self.live_stream_url(station_id).await)
-            .send()
-            .await?;
+        self.fetch_master_playlist_with_retry(
+            &self.live_stream_url(station_id).await,
+            RADYKO_MAX_ATTEMPTS,
+        )
+        .await
+    }
 
-        if !master_playlist_res.status().is_success() {
-            return Err(anyhow!(
-                "get hls master playlist error: {:#?}, client_info: {:#?}",
-                master_playlist_res.text().await?,
-                self.inner.radiko_auth.read().await.http_client()
-            ));
+    async fn fetch_master_playlist_with_retry(
+        &self,
+        stream_url: &str,
+        max_attempts: NonZeroU32,
+    ) -> anyhow::Result<Cow<'_, str>> {
+        let mut attempt = 0;
+        loop {
+            let master_playlist_res = self
+                .inner
+                .radiko_auth
+                .read()
+                .await
+                .http_client()
+                .get(stream_url)
+                .send()
+                .await?;
+
+            if master_playlist_res.status().is_success() {
+                return Ok(master_playlist_res.text().await?.into());
+            }
+
+            attempt += 1;
+            if max_attempts.get() <= attempt {
+                return Err(anyhow!(
+                    "get hls master playlist error: {:#?}, client_info: {:#?}",
+                    master_playlist_res.text().await?,
+                    self.inner.radiko_auth.read().await.http_client()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(100 * 2u64.pow(attempt - 1))).await;
+            // forbiddenになっているので再認証
+            let refreshed_auth = self.inner.radiko_auth.write().await.refresh_auth().await?;
+            {
+                let mut radiko_auth_guard = self.inner.radiko_auth.write().await;
+                *radiko_auth_guard = refreshed_auth;
+            }
         }
-
-        Ok(master_playlist_res.text().await?.into())
     }
 
     async fn timefree_stream_url(

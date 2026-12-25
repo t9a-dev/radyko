@@ -1,6 +1,8 @@
-use std::{borrow::Cow, collections::HashMap, str::FromStr, sync::Arc};
+use std::{
+    borrow::Cow, collections::HashMap, num::NonZeroU32, str::FromStr, sync::Arc, time::Duration,
+};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use base64::{Engine, engine::general_purpose};
 use regex::Regex;
@@ -10,9 +12,9 @@ use reqwest::{
     header::HeaderMap,
 };
 use serde::Deserialize;
-use tracing::info;
+use tracing::{error, info};
 
-use crate::{application::credential::RadikoCredential, radiko::api::endpoint::Endpoint};
+use crate::{config::credential::RadikoCredential, radiko::api::endpoint::Endpoint};
 
 #[derive(Debug, Clone, Deserialize)]
 struct LoginResponse {
@@ -32,6 +34,7 @@ pub struct RadikoAuthedClient(reqwest::Client);
 #[derive(Debug, Clone)]
 pub struct RadikoAuth {
     inner: Arc<RadikoAuthRef>,
+    auth_max_attempts: NonZeroU32,
 }
 
 #[derive(Debug)]
@@ -45,8 +48,11 @@ struct RadikoAuthRef {
 }
 
 impl RadikoAuth {
-    pub async fn new(credential: Option<RadikoCredential>) -> anyhow::Result<Self> {
-        Self::init(credential).await
+    pub async fn new(
+        credential: Option<RadikoCredential>,
+        auth_max_attempts: NonZeroU32,
+    ) -> anyhow::Result<Self> {
+        Self::init_with_retry(&credential, auth_max_attempts).await
     }
 
     pub fn area_id(&self) -> Cow<'_, str> {
@@ -70,10 +76,33 @@ impl RadikoAuth {
     }
 
     pub async fn refresh_auth(&self) -> Result<Self> {
-        Self::init(self.inner.credential.clone()).await
+        Self::init_with_retry(&self.inner.credential, self.auth_max_attempts).await
     }
 
-    async fn init(credential: Option<RadikoCredential>) -> Result<Self> {
+    async fn init_with_retry(
+        credential: &Option<RadikoCredential>,
+        max_attempts: NonZeroU32,
+    ) -> anyhow::Result<Self> {
+        let mut attempt = 0;
+        loop {
+            match Self::init(credential, max_attempts).await {
+                Ok(radiko_auth) => return Ok(radiko_auth),
+                Err(e) => {
+                    attempt += 1;
+                    if max_attempts.get() <= attempt {
+                        return Err(e);
+                    }
+                    error!("failed radiko auth (attempt: {attempt}: {e:#?})");
+                    tokio::time::sleep(Duration::from_millis(100 * 2u64.pow(attempt - 1))).await;
+                }
+            }
+        }
+    }
+
+    async fn init(
+        credential: &Option<RadikoCredential>,
+        auth_max_attempts: NonZeroU32,
+    ) -> Result<Self> {
         let auth1_url = Endpoint::auth1_endpoint();
         let auth2_url = Endpoint::auth2_endpoint();
         let auth_key = Self::get_public_auth_key().await?;
@@ -88,13 +117,13 @@ impl RadikoAuth {
 
         let area_id_pattern = Regex::new(r"[A-Z]{2}[0-9]{2}")?;
         let Some(area_id_caps) = area_id_pattern.captures(&response_body) else {
-            panic!("failed get area_id. not found pattern area_id");
+            bail!("failed get area_id. not found pattern area_id. response: {response_body}");
         };
         let default_area_id = area_id_caps[0].to_string();
 
         // login
         let is_area_free = &credential.is_some();
-        let cookie = Self::login(&credential).await?;
+        let cookie = Self::login(credential).await?;
         let logined_client = Client::builder()
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
             .cookie_provider(cookie.clone())
@@ -117,21 +146,25 @@ impl RadikoAuth {
         let auth_token = res_auth1
             .headers()
             .get("X-Radiko-Authtoken")
-            .unwrap()
+            .context("X-Radiko-Authtoken header not found")?
             .to_str()?;
         let offset = res_auth1
             .headers()
             .get("X-Radiko-KeyOffset")
-            .unwrap()
+            .context("X-Radiko-KeyOffset header not found")?
             .to_str()?
             .parse::<usize>()?;
         let length = res_auth1
             .headers()
             .get("X-Radiko-KeyLength")
-            .unwrap()
+            .context("X-Radiko-KeyLength header not found")?
             .to_str()?
             .parse::<usize>()?;
-        let partial_key = general_purpose::STANDARD.encode(&auth_key[offset..offset + length]);
+        let key_range = offset..offset + length;
+        let key_slice = &auth_key
+            .get(key_range)
+            .context("auth key range out of bounds")?;
+        let partial_key = general_purpose::STANDARD.encode(key_slice);
 
         let mut headers = HeaderMap::new();
         headers.insert("X-Radiko-Authtoken", auth_token.parse()?);
@@ -167,8 +200,9 @@ impl RadikoAuth {
                 http_client: RadikoAuthedClient(authed_client),
                 auth_token: auth_token.to_string(),
                 stream_lsid: lsid,
-                credential,
+                credential: credential.to_owned(),
             }),
+            auth_max_attempts,
         })
     }
 

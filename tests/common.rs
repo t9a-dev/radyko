@@ -4,21 +4,26 @@
 pub mod tests_common {
     use std::io::BufReader;
     use std::io::Cursor;
+    use std::num::NonZeroU32;
+    use std::num::NonZeroUsize;
     use std::sync::Arc;
+    use std::time::Duration;
 
-    use radyko::application::config;
-    use radyko::application::config::RadykoConfig;
-    use radyko::application::port::RadikoClient;
+    use radyko::config;
+    use radyko::config::RadykoConfig;
+    use radyko::port::RadikoClient;
     use radyko::radiko::new_radiko_client;
     use sanitise_file_name::sanitise;
     use tokio::sync::OnceCell;
     use walkdir::WalkDir;
 
-    /// Tokyo
-    pub const TEST_AREA_ID: &str = "JP13";
-    pub const TEST_STATION_ID: &str = "JOAK-FM";
+    /// RN2(ラジオNIKKEI第2)は地域判定に関わらず安定して視聴できるためハードコーディング
+    pub const TEST_STATION_ID: &str = "RN2";
     pub const TEST_EMPTY_KEYWORDS_CONFIG_PATH: &str = "tests/fixtures/empty_keywords_radyko.toml";
     pub const TEST_EMPTY_RULES_CONFIG_PATH: &str = "tests/fixtures/empty_rules_radyko.toml";
+    pub const TEST_CONCURRENCY: NonZeroUsize = const { NonZeroUsize::new(2).unwrap() };
+    pub const TEST_RADIKO_AUTH_MAX_ATTEMPTS: NonZeroU32 = const { NonZeroU32::new(10).unwrap() };
+    pub const TEST_RADIKO_CACHE_TTL: Duration = Duration::from_mins(30);
 
     static RADIKO_CLIENT: tokio::sync::OnceCell<Arc<dyn RadikoClient>> = OnceCell::const_new();
 
@@ -31,7 +36,11 @@ pub mod tests_common {
 
     pub async fn radiko_client() -> &'static Arc<dyn RadikoClient> {
         RADIKO_CLIENT
-            .get_or_init(|| async { new_radiko_client(None).await.unwrap() })
+            .get_or_init(|| async {
+                new_radiko_client(None, TEST_RADIKO_AUTH_MAX_ATTEMPTS, TEST_RADIKO_CACHE_TTL)
+                    .await
+                    .unwrap()
+            })
             .await
     }
 
