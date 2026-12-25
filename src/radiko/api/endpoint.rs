@@ -1,6 +1,6 @@
 use jiff::Zoned;
 
-use crate::domain::program::{ProgramId, RadykoDateTime, SeekStartAt};
+use crate::program::{ProgramId, RadykoDateTime, SeekStartAt};
 
 const V2_URL: &str = "https://radiko.jp/v2/";
 const V3_URL: &str = "https://radiko.jp/v3/";
@@ -189,7 +189,7 @@ mod tests {
     use crate::{
         RADYKO_TZ_NAME,
         constants::test_constants::TEST_STATION_ID,
-        domain::program::{EndAt, ProgramId, RadykoDateTime, SeekStartAt, StartAt, StationId},
+        program::{EndAt, ProgramId, RadykoDateTime, SeekStartAt, StartAt, StationId},
         radiko::api::utils::Utils,
     };
 
@@ -318,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn timefree_playlist_create_url_endpoint_test() {
+    fn timefree_playlist_create_url_endpoint_test() -> anyhow::Result<()> {
         let start_at_s = "20260426010000";
         let end_at_s = "20260426030000";
         let seek_s = "20260426030000";
@@ -326,7 +326,7 @@ mod tests {
         let end_at = datetime_parse_from_string(end_at_s);
         let seek_start_at = datetime_parse_from_string(seek_s);
         let program_id = ProgramId::new(
-            StationId::new("LFR".to_string()),
+            StationId::new("LFR".to_string())?,
             StartAt::new(start_at),
             EndAt::new(end_at),
         );
@@ -349,11 +349,12 @@ mod tests {
                 seek_s,
                 lsid
             )
-        )
+        );
+        Ok(())
     }
 
     #[test]
-    fn timefree_for_area_free_playlist_create_url_endpoint_test() {
+    fn timefree_for_area_free_playlist_create_url_endpoint_test() -> anyhow::Result<()> {
         let start_at_s = "20260426010000";
         let end_at_s = "20260426030000";
         let seek_s = "20260426030000";
@@ -361,7 +362,7 @@ mod tests {
         let end_at = datetime_parse_from_string(end_at_s);
         let seek_start_at = datetime_parse_from_string(seek_s);
         let program_id = ProgramId::new(
-            StationId::new("LFR".to_string()),
+            StationId::new("LFR".to_string())?,
             StartAt::new(start_at),
             EndAt::new(end_at),
         );
@@ -384,6 +385,7 @@ mod tests {
                 seek_s,
                 lsid
             )
-        )
+        );
+        Ok(())
     }
 }
