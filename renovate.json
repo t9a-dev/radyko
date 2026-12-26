@@ -11,7 +11,7 @@
   "rebaseWhen": "behind-base-branch",
   "automerge": false,
   "automergeType": "pr",
-  "platformAutomerge": false,
+  "platformAutomerge": true,
   "ignoreTests": false,
   "packageRules": [
     {
