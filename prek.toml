@@ -1,0 +1,74 @@
+# prek 設定ファイル — https://prek.j178.dev
+#:schema https://www.schemastore.org/prek.json
+
+# 設定の前提バージョン（これより古い prek ではエラーになる）
+minimum_prek_version = "0.6.0"
+
+# `prek install` で設置する Git フック（コミット時のみ）
+default_install_hook_types = ["pre-commit"]
+
+# フックはデフォルトで全ステージ対象なので、コミット時に限定する
+default_stages = ["pre-commit"]
+
+# 最初に失敗したフックで以降の実行を打ち切る（品質ゲートとして速く失敗させる）
+fail_fast = true
+
+# 生成物・スナップショットの新規ファイルはチェック対象外
+exclude = { glob = ["target/**", "**/*.snap.new"] }
+
+# ローカルリポジトリ（このリポジトリ自身のフック）
+[[repos]]
+repo = "local"
+
+# 1) フォーマット: 自動整形してステージし直す（--check で落とす運用にしたい場合は
+#    entry を "cargo fmt --all -- --check" にし、stage_fixed を false にする）
+[[repos.hooks]]
+id = "cargo-fmt"
+name = "cargo fmt"
+language = "system"
+entry = "cargo fmt --all"
+files = '\.rs$'
+pass_filenames = false
+stage_fixed = true
+require_serial = true
+
+# 2) 静的解析: 警告をエラー扱いにして CI と同じ基準で検査
+#    clippy は cargo check を包含するが、明示的に check も実行して差異を検知する
+[[repos.hooks]]
+id = "cargo-clippy"
+name = "cargo clippy"
+language = "system"
+entry = "cargo clippy --all-targets --all-features --locked -- -D warnings"
+files = '(?x)^(Cargo\.toml|Cargo\.lock|rustfmt\.toml|.*\.rs)$'
+pass_filenames = false
+require_serial = true
+
+# 3) 型検査（clippy 対象外のターゲット差分を拾う）
+[[repos.hooks]]
+id = "cargo-check"
+name = "cargo check"
+language = "system"
+entry = "cargo check --all-targets --all-features --locked"
+files = '(?x)^(Cargo\.toml|Cargo\.lock|.*\.rs)$'
+pass_filenames = false
+require_serial = true
+
+# 4) ビルド: 実際にリンクまで通ることを確認
+[[repos.hooks]]
+id = "cargo-build"
+name = "cargo build"
+language = "system"
+entry = "cargo build --all-targets --all-features --locked"
+files = '(?x)^(Cargo\.toml|Cargo\.lock|.*\.rs)$'
+pass_filenames = false
+require_serial = true
+
+# 5) テスト: ネットワーク依存のテストは #[ignore] 済みなのでオフラインで完結する
+[[repos.hooks]]
+id = "cargo-test"
+name = "cargo test"
+language = "system"
+entry = "cargo test --all-features --locked"
+files = '(?x)^(Cargo\.toml|Cargo\.lock|.*\.rs|tests/.*)$'
+pass_filenames = false
+require_serial = true
