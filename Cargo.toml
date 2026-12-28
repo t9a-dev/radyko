@@ -15,9 +15,9 @@ hex = "0.4.3"
 hls_m3u8 = "0.7.0"
 log = "0.4.31"
 mimalloc = { version = "0.1.48", features = ["v3"] }
-opentelemetry = "0.32.0"
-opentelemetry-otlp = { version = "0.32", features = ["grpc-tonic"] }
-opentelemetry_sdk = "0.32.1"
+opentelemetry = "0.33.0"
+opentelemetry-otlp = { version = "0.33", features = ["grpc-tonic"] }
+opentelemetry_sdk = "0.33.0"
 quick-xml = { version = "0.43.0", features = ["serialize"] }
 rand = "0.10.1"
 regex = "1.12.3"
